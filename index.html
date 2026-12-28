@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Photo to 4:6 portrait</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#111);--ink:light-dark(#121212,#eee);--mute:light-dark(#666,#aaa);--acc:#e3120b;--line:light-dark(#ddd,#333)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:32px 16px}
+h1{font-size:34px;line-height:1.1;margin:0 0 8px}
+p{color:var(--mute);margin:0 0 20px}
+label.drop{display:block;border:2px dashed var(--line);border-radius:12px;padding:32px;text-align:center;cursor:pointer}
+label.drop:focus-within,label.drop.over{border-color:var(--acc)}
+input[type=file]{display:block;margin:12px auto 0;font-size:16px}
+#out{display:none;margin-top:24px;gap:20px;grid-template-columns:minmax(0,220px) minmax(0,1fr);align-items:start}
+#out img{width:100%;aspect-ratio:2/3;object-fit:cover;border:1px solid var(--line);border-radius:8px}
+#dl{display:inline-block;background:var(--acc);color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:600;min-height:44px}
+#status{margin-top:16px;min-height:1.5em}
+dl{margin:0 0 16px}dt{color:var(--mute);font-size:14px}dd{margin:0 0 8px;font-weight:600}
+@media(max-width:520px){#out{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<h1>Photo to 4:6 portrait</h1>
+<p>Upload any photo (JPG, PNG, WebP or iPhone HEIC). It is auto-rotated, centre-cropped to a 4:6 portrait, compressed under 2 MB and downloaded. Everything runs in your browser; nothing is uploaded.</p>
+<label class="drop" id="drop">Drop a photo here or choose one
+<input type="file" id="file" accept="image/*,.heic,.heif">
+</label>
+<div id="status" role="status"></div>
+<section id="out">
+<img id="preview" alt="Cropped result">
+<div>
+<dl id="info"></dl>
+<a id="dl" href="#" download="portrait-4x6.jpg">Download again</a>
+</div>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js" defer></script>
+<script>
+{
+const MAX = 2 * 1024 * 1024;     // 2 MB target
+const LONG = 3000;               // cap output height (px) so huge photos stay fast
+const $ = id => document.getElementById(id);
+const status = t => $('status').textContent = t;
+const mb = b => (b / 1048576).toFixed(2) + ' MB';
+let lastUrl;
+
+const isHeic = f => /heic|heif/i.test(f.type) || /\.(heic|heif)$/i.test(f.name);
+
+async function decode(file) {
+  let blob = file;
+  // Most browsers (except Safari) cannot decode HEIC, so convert it to JPEG first.
+  if (isHeic(file)) {
+    if (!window.heic2any) throw new Error('HEIC converter did not load; please try a JPG.');
+    status('Converting HEIC…');
+    blob = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.95 });
+    if (Array.isArray(blob)) blob = blob[0];
+  }
+  // imageOrientation:'from-image' applies the EXIF rotation, so sideways phone photos come out upright.
+  if (window.createImageBitmap) {
+    try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }); } catch (e) {}
+  }
+  const img = new Image();
+  img.src = URL.createObjectURL(blob);
+  await img.decode();
+  return img;
+}
+
+function crop(src) {
+  const w = src.width, h = src.height, ratio = 2 / 3; // 4:6 portrait = width/height 2/3
+  let cw = w, ch = Math.round(w / ratio);
+  if (ch > h) { ch = h; cw = Math.round(h * ratio); }
+  const sx = Math.round((w - cw) / 2), sy = Math.round((h - ch) / 2);
+  const scale = Math.min(1, LONG / ch);
+  const c = document.createElement('canvas');
+  c.width = Math.round(cw * scale); c.height = Math.round(ch * scale);
+  const g = c.getContext('2d');
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(src, sx, sy, cw, ch, 0, 0, c.width, c.height);
+  return c;
+}
+
+const toBlob = (c, q) => new Promise(r => c.toBlob(r, 'image/jpeg', q));
+
+async function compress(canvas) {
+  // Lower JPEG quality first; if still too big, shrink dimensions and try again.
+  let c = canvas;
+  for (let round = 0; round < 6; round++) {
+    for (const q of [0.92, 0.85, 0.78, 0.7, 0.6, 0.5]) {
+      const b = await toBlob(c, q);
+      if (b && b.size <= MAX) return { blob: b, q, w: c.width, h: c.height };
+    }
+    const s = document.createElement('canvas');
+    s.width = Math.round(c.width * 0.8); s.height = Math.round(c.height * 0.8);
+    s.getContext('2d').drawImage(c, 0, 0, s.width, s.height);
+    c = s;
+  }
+  throw new Error('Could not get the image under 2 MB.');
+}
+
+async function handle(file) {
+  if (!file) return;
+  try {
+    status('Reading ' + file.name + ' (' + mb(file.size) + ')…');
+    const src = await decode(file);
+    status('Cropping to 4:6…');
+    const canvas = crop(src);
+    status('Compressing…');
+    const r = await compress(canvas);
+    if (lastUrl) URL.revokeObjectURL(lastUrl);
+    lastUrl = URL.createObjectURL(r.blob);
+    $('preview').src = lastUrl;
+    const name = file.name.replace(/\.[^.]+$/, '') + '-4x6.jpg';
+    const a = $('dl'); a.href = lastUrl; a.download = name;
+    $('info').innerHTML = '';
+    [['Original', mb(file.size) + ' · ' + src.width + '×' + src.height],
+     ['Result', mb(r.blob.size) + ' · ' + r.w + '×' + r.h + ' (2:3)'],
+     ['JPEG quality', Math.round(r.q * 100) + '%']].forEach(([k, v]) => {
+      const dt = document.createElement('dt'); dt.textContent = k;
+      const dd = document.createElement('dd'); dd.textContent = v;
+      $('info').append(dt, dd);
+    });
+    $('out').style.display = 'grid';
+    status('Done — downloading ' + name);
+    a.click();
+  } catch (e) {
+    status('Error: ' + e.message);
+  }
+}
+
+$('file').addEventListener('change', e => handle(e.target.files[0]));
+const d = $('drop');
+['dragenter', 'dragover'].forEach(t => d.addEventListener(t, e => { e.preventDefault(); d.classList.add('over'); }));
+['dragleave', 'drop'].forEach(t => d.addEventListener(t, e => { e.preventDefault(); d.classList.remove('over'); }));
+d.addEventListener('drop', e => handle(e.dataTransfer.files[0]));
+}
+</script>
+</body>
+</html>
